@@ -1,0 +1,347 @@
+from cmu_graphics import *
+import random
+import math
+
+# Now, we start with describing the Archer class, which can be the player, an enemy, or a boss.
+class Archer:
+    def __init__(self, x, y, is_player=False, is_boss=False):
+        self.x = x
+        self.y = y
+        self.is_player = is_player
+        self.is_boss = is_boss
+        self.active = True
+
+        # Set properties based on the archer type
+        if is_player:
+            self.radius = 10
+            self.color = 'skyBlue'
+            self.health = 100  # Player health is managed in the Game class
+        elif is_boss:
+            self.radius = 25  # The Goliath is larger
+            self.color = 'purple'
+            self.health = 50  # The Goliath is much tougher
+        else:  # Regular enemy
+            self.radius = 10
+            self.color = 'crimson'
+            self.health = 10  # Dies in one hit
+
+        self.aim_angle = 0
+
+    def draw(self):
+        # Only draw the archer if it's active
+        if not self.active:
+            return
+
+        # Draw archer body
+        drawCircle(self.x, self.y, self.radius, fill=self.color, border='black')
+        
+        # Draw the bow
+        bow_length = self.radius * 1.5
+        bow_x = self.x + math.cos(self.aim_angle) * bow_length
+        bow_y = self.y - math.sin(self.aim_angle) * bow_length
+        drawLine(self.x, self.y, bow_x, bow_y, fill='saddleBrown', lineWidth=3)
+
+        # Draw health bar for enemies and the boss to show they are targets
+        if not self.is_player:
+            max_health = 50 if self.is_boss else 10
+            health_percentage = self.health / max_health
+            
+            # Health bar background
+            drawRect(self.x - self.radius, self.y - self.radius - 12, self.radius * 2, 6, fill='darkRed', border='black')
+            # Current health
+            if health_percentage > 0:
+                drawRect(self.x - self.radius, self.y - self.radius - 12, self.radius * 2 * health_percentage, 6, fill='lime')
+
+        # Draw aiming direction line for the player
+        if self.is_player:
+            aim_x = self.x + math.cos(self.aim_angle) * 50
+            aim_y = self.y - math.sin(self.aim_angle) * 50
+            drawLine(self.x, self.y, aim_x, aim_y, fill='gold', dashes=True)
+
+class Arrow:
+    def __init__(self, x, y, angle, is_player=False, is_boss=False):
+        self.x = x
+        self.y = y
+        self.angle = angle
+        self.is_player = is_player
+        self.is_boss = is_boss
+        
+        # Player arrows are faster, boss arrows are bigger
+        self.speed = 10 if is_player else 6
+        self.radius = 5 if is_boss else 3
+        
+        self.dx = math.cos(angle) * self.speed
+        self.dy = -math.sin(angle) * self.speed
+        self.active = True
+        
+        # Set arrow color based on who shot it
+        self.color = 'gold' if is_player else ('purple' if is_boss else 'fireBrick')
+
+    def move(self):
+        self.x += self.dx
+        self.y += self.dy
+        # Deactivate the arrow if it goes off-screen
+        if (self.x < 0 or self.x > 400 or self.y < 0 or self.y > 400):
+            self.active = False
+    
+    def draw(self):
+        if self.active:
+            # Draw the arrow as a small circle (easier for collision detection)
+            drawCircle(self.x, self.y, self.radius, fill=self.color)
+    
+    def collides_with(self, target):
+        # Check for collision if the arrow and target are both active
+        if not self.active or not target.active:
+            return False
+        distance = ((self.x - target.x) ** 2 + (self.y - target.y) ** 2) ** 0.5
+        return distance < (self.radius + target.radius)
+
+class Game:
+    def __init__(self):
+        # Game state variables
+        self.round = 1
+        self.player_health = 100
+        self.score = 0
+        self.game_over = False
+        self.game_won = False
+        self.boss_round = False
+        self.boss = None
+        self.precision_factor = 1.0  # Starts high (less precise), decreases over time
+
+        # Create the player
+        self.player = Archer(50, 350, is_player=True)
+        
+        # Game objects
+        self.enemies = []
+        self.platforms = []
+        self.arrows = []
+        
+        # Timers for shooting
+        self.enemy_shoot_timer = 0
+        self.boss_shoot_timer = 0
+        
+        # Start by creating the first wave of enemies
+        self.create_enemies()
+
+    def create_enemies(self):
+        self.enemies = []
+        self.platforms = []
+        # Determine number of enemies based on the round number
+        num_enemies = min(2 + self.round // 2, 4)
+        platform_positions = [(300, 100), (250, 200), (350, 150), (200, 120)]
+        
+        for i in range(num_enemies):
+            x, y = platform_positions[i]
+            self.platforms.append((x, y))
+            self.enemies.append(Archer(x, y))
+
+    def create_boss(self):
+        self.boss_round = True
+        # The boss is a special, tougher archer
+        self.boss = Archer(300, 100, is_boss=True)
+        self.platforms.append((300, 100))
+
+    def update_player_aim(self, mouse_x, mouse_y):
+        dx = mouse_x - self.player.x
+        dy = mouse_y - self.player.y
+        # Use atan2 to calculate the angle accurately
+        self.player.aim_angle = math.atan2(-dy, dx)
+
+    def player_shoot(self):
+        if not self.game_over:
+            arrow = Arrow(self.player.x, self.player.y, self.player.aim_angle, is_player=True)
+            self.arrows.append(arrow)
+
+    def enemy_shoot(self):
+        if not self.game_over and not self.boss_round:
+            for enemy in self.enemies:
+                # Only active enemies can shoot
+                if enemy.active and random.random() < 0.02: # Lowered chance per step
+                    dx = self.player.x - enemy.x
+                    dy = self.player.y - enemy.y
+                    base_angle = math.atan2(-dy, dx)
+                    
+                    # Add randomness based on the precision factor
+                    angle_variation = (random.random() - 0.5) * self.precision_factor
+                    shoot_angle = base_angle + angle_variation
+                    
+                    arrow = Arrow(enemy.x, enemy.y, shoot_angle)
+                    self.arrows.append(arrow)
+
+    def boss_shoot(self):
+        if self.boss and self.boss.active and not self.game_over:
+            dx = self.player.x - self.boss.x
+            dy = self.player.y - self.boss.y
+            shoot_angle = math.atan2(-dy, dx)
+            # Boss arrow is larger and more damaging
+            arrow = Arrow(self.boss.x, self.boss.y, shoot_angle, is_boss=True)
+            self.arrows.append(arrow)
+
+    def update_arrows(self):
+        # Iterate over a copy of the list to allow removal during iteration
+        for arrow in self.arrows[:]:
+            arrow.move()
+            
+            # --- Player Arrow Logic ---
+            if arrow.is_player:
+                # Check for hits on regular enemies
+                for enemy in self.enemies:
+                    if arrow.collides_with(enemy):
+                        arrow.active = False
+                        enemy.health -= 10
+                        if enemy.health <= 0:
+                            enemy.active = False
+                            self.score += 10
+                        break # Arrow is used up after one hit
+                
+                # Check for hits on the boss
+                if self.boss_round and self.boss and arrow.collides_with(self.boss):
+                    arrow.active = False
+                    self.boss.health -= 10
+                    self.score += 5 # Points for hitting the boss
+                    if self.boss.health <= 0:
+                        self.boss.active = False
+                        self.score += 50 # Bonus for defeating the boss
+            
+            # --- Enemy Arrow Logic ---
+            else:
+                if arrow.collides_with(self.player):
+                    arrow.active = False
+                    damage = 25 if arrow.is_boss else 10
+                    self.player_health -= damage
+                    
+                    if self.player_health <= 0:
+                        self.player_health = 0
+                        self.game_over = True
+            
+            # Remove inactive arrows from the game
+            if not arrow.active:
+                self.arrows.remove(arrow)
+
+    def check_round_completion(self):
+        # A round is complete if all enemies are defeated
+        all_enemies_defeated = all(not e.active for e in self.enemies)
+        # and if it's a boss round, the boss must also be defeated
+        boss_defeated = not self.boss_round or (self.boss and not self.boss.active)
+
+        if all_enemies_defeated and boss_defeated:
+            self.advance_round()
+
+    def advance_round(self):
+        self.round += 1
+        
+        # Check for win condition
+        if self.round > 20:
+            self.game_won = True
+            return
+
+        # Every 5 rounds is a boss round and enemy precision increases
+        if self.round % 5 == 0:
+            self.create_boss()
+            self.precision_factor = max(0.1, self.precision_factor - 0.2) # Enemies get more precise
+            # Give player health boost for reaching a boss round
+            self.player_health = min(100, self.player_health + 30)
+        else:
+            self.boss_round = False
+            self.boss = None
+            self.create_enemies()
+
+    def draw_ui(self):
+        # Draw the main UI panel at the bottom
+        drawRect(0, 400, 400, 100, fill='dimGray', border='white')
+        drawLabel(f"Round: {self.round}", 70, 425, size=16, fill='white', font='monospace')
+        drawLabel(f"Score: {self.score}", 70, 455, size=16, fill='white', font='monospace')
+
+        # Player health bar
+        drawLabel("Health", 275, 415, size=14, fill='white', font='monospace')
+        drawRect(200, 430, 150, 20, fill='black', border='white')
+        if self.player_health > 0:
+            drawRect(200, 430, 150 * (self.player_health / 100), 20, fill='lime')
+
+        # Enemy precision indicator
+        precision_percent = int((1 - self.precision_factor) * 100)
+        drawLabel(f"Enemy Aim: {precision_percent}%", 275, 465, size=14, fill='white', font='monospace')
+
+        # Display "BOSS ROUND!" message
+        if self.boss_round and self.boss and self.boss.active:
+            drawLabel("GOLIATH APPEARS!", 200, 30, size=24, fill='red', bold=True, border='black', borderWidth=1)
+
+    def draw_end_screen(self):
+        if self.game_over:
+            message = "GAME OVER"
+            color = 'red'
+        elif self.game_won:
+            message = "VICTORY!"
+            color = 'lime'
+        else:
+            return
+            
+        drawRect(100, 150, 200, 100, fill='black', border='gold', borderWidth=2, opacity=80)
+        drawLabel(message, 200, 180, size=24, fill=color, bold=True)
+        drawLabel(f"Final Score: {self.score}", 200, 210, size=16, fill='white')
+        drawLabel("Click to Restart", 200, 235, size=14, fill='gold')
+
+    def draw(self):
+        # Draw background
+        drawRect(0, 0, 400, 400, fill=rgb(20, 100, 40)) # Dark green
+        
+        # Draw platforms for archers
+        for x, y in self.platforms:
+            drawRect(x - 25, y + self.player.radius, 50, 10, fill='saddleBrown')
+
+        # Draw all game objects
+        self.player.draw()
+        for enemy in self.enemies:
+            enemy.draw()
+        if self.boss:
+            self.boss.draw()
+        for arrow in self.arrows:
+            arrow.draw()
+
+        # Draw UI and end screen on top of everything
+        self.draw_ui()
+        self.draw_end_screen()
+
+def onAppStart(app):
+    # Initialize the game object
+    app.game = Game()
+
+def onMouseMove(app, mouseX, mouseY):
+    # Update the player's aim based on mouse position
+    app.game.update_player_aim(mouseX, mouseY)
+
+def onMousePress(app, mouseX, mouseY):
+    # If the game is over, a click restarts it
+    if app.game.game_over or app.game.game_won:
+        app.game = Game()
+    # Otherwise, a click shoots an arrow
+    else:
+        app.game.player_shoot()
+
+def onStep(app):
+    # The main game loop, executed on every frame
+    if not app.game.game_over and not app.game.game_won:
+        app.game.update_arrows()
+        app.game.check_round_completion()
+        
+        # Enemy shooting logic is now based on timers within onStep
+        app.game.enemy_shoot() # This has a random chance inside, so it's ok to call every step
+        
+        # Boss shooting logic
+        if app.game.boss_round:
+            app.game.boss_shoot_timer += 1
+            if app.game.boss_shoot_timer >= 45:  # Boss shoots every 45 steps
+                app.game.boss_shoot()
+                app.game.boss_shoot_timer = 0
+
+def redrawAll(app):
+    # This function calls the main draw function for the game
+    app.game.draw()
+
+def main():
+    # Run the CMU Graphics app
+    runApp(width=400, height=500)
+
+# This ensures the main function is called only when the script is executed directly
+if __name__ == '__main__':
+    main()
